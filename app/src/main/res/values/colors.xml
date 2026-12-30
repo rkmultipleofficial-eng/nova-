@@ -1,0 +1,6 @@
+<resources>
+    <color name="colorPrimary">#171717</color>
+    <color name="colorPrimaryDark">#171717</color>
+    <color name="navigationColor">#171717</color>
+    <color name="splashBackground">#FFFFFF</color>
+</resources>

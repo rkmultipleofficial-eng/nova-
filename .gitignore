@@ -1,0 +1,5 @@
+deps/
+build-manual/
+*.apk
+*.sha256
+__pycache__/
