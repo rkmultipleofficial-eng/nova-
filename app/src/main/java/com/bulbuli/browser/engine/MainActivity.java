@@ -7,7 +7,10 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.ContentValues;
+import android.app.role.RoleManager;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.provider.Settings;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -225,6 +228,7 @@ public class MainActivity extends Activity {
         } else if (!restoreSavedTabs()) {
             openTab(HOME_URL, false, true);
         }
+        maybeAskDefaultBrowser();
     }
 
     @Override
@@ -1290,6 +1294,10 @@ public class MainActivity extends Activity {
                 "Strict tracking protection");
         tracking.setCheckable(true);
         tracking.setChecked(store.trackingStrict);
+        menu.getMenu().add(0, 36, order++, isDefaultBrowser()
+                ? "Default browser: B Browser Nova"
+                : "Set as default browser");
+        menu.getMenu().add(0, 37, order++, "Check for update");
         menu.getMenu().add(0, 9, order++, "Clear browsing data");
         menu.getMenu().add(0, 10, order++, "Close tab");
         menu.setOnMenuItemClickListener(item -> {
@@ -1382,6 +1390,14 @@ public class MainActivity extends Activity {
                                     + "(some sites work better)",
                             Toast.LENGTH_LONG).show();
                     return true;
+                case 36:
+                    requestDefaultBrowser();
+                    return true;
+                case 37:
+                    openOwnTab("store",
+                            "https://store.bulbuli.workers.dev/apps/"
+                                    + "b-browser-engine");
+                    return true;
                 case 9:
                     showClearData();
                     return true;
@@ -1393,6 +1409,80 @@ public class MainActivity extends Activity {
             }
         });
         menu.show();
+    }
+
+    /** True when Android already opens links in Nova by default. */
+    private boolean isDefaultBrowser() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                RoleManager roles = (RoleManager)
+                        getSystemService(ROLE_SERVICE);
+                return roles != null && roles.isRoleHeld(
+                        RoleManager.ROLE_BROWSER);
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * Ask Android to make Nova the default browser, so links from
+     * other apps open here instead of Chrome. The user confirms on
+     * Android's own screen; nothing changes without that tap.
+     */
+    private void requestDefaultBrowser() {
+        if (isDefaultBrowser()) {
+            Toast.makeText(this, "B Browser Nova is already your "
+                    + "default browser", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                RoleManager roles = (RoleManager)
+                        getSystemService(ROLE_SERVICE);
+                if (roles != null && roles.isRoleAvailable(
+                        RoleManager.ROLE_BROWSER)) {
+                    startActivityForResult(roles.createRequestRoleIntent(
+                            RoleManager.ROLE_BROWSER), 2001);
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            startActivity(new Intent(
+                    Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+            Toast.makeText(this, "Choose B Browser Nova as the "
+                    + "browser app", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Open phone Settings > Apps > "
+                    + "Default apps > Browser and choose B Browser Nova",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** One gentle first-run ask; never nagged again after Later. */
+    private void maybeAskDefaultBrowser() {
+        SharedPreferences prefs =
+                getSharedPreferences("nova", MODE_PRIVATE);
+        if (prefs.getBoolean("askedDefault", false)
+                || isDefaultBrowser()) {
+            return;
+        }
+        prefs.edit().putBoolean("askedDefault", true).apply();
+        mainHandler.postDelayed(() -> {
+            if (isFinishing() || isDefaultBrowser()) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("Make Nova your browser?")
+                    .setMessage("Links from other apps will open in "
+                            + "B Browser Nova instead of Chrome. "
+                            + "You can change this any time in the "
+                            + "menu.")
+                    .setPositiveButton("Set as default",
+                            (d, w) -> requestDefaultBrowser())
+                    .setNegativeButton("Later", null)
+                    .show();
+        }, 2500);
     }
 
     private void sharePage() {
