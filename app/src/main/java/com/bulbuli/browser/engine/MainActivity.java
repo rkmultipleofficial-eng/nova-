@@ -154,6 +154,8 @@ public class MainActivity extends Activity {
 
     private BrowserStore store;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private boolean saveSessionQueued;
+    private Boolean lastBarDark;
     private final List<Tab> tabs = new ArrayList<>();
     private Tab currentTab;
 
@@ -238,6 +240,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        flushSaveSession();
         if (store != null) store.flush();
         for (Tab tab : tabs) {
             if (!tab.privateMode) {
@@ -583,19 +586,22 @@ public class MainActivity extends Activity {
         addressBar.setTextColor(ink);
         addressBar.setHintTextColor(dark
                 ? Color.rgb(0xc9, 0xb8, 0xae) : Color.rgb(0x8a, 0x6d, 0x5a));
-        // Peach address pill, like the main B Browser (dark peach in
-        // incognito so white text stays readable).
-        GradientDrawable pill = new GradientDrawable();
-        pill.setColor(dark ? Color.rgb(0x4d, 0x3a, 0x33)
-                : Color.rgb(0xfc, 0xe7, 0xd3));
-        pill.setCornerRadius(dp(22));
-        addressPill.setBackground(pill);
-        // Tab-count square outline.
-        GradientDrawable square = new GradientDrawable();
-        square.setColor(Color.TRANSPARENT);
-        square.setCornerRadius(dp(7));
-        square.setStroke(Math.max(1, dp(1.5f)), ink);
-        tabCountButton.setBackground(square);
+        if (lastBarDark == null || lastBarDark != dark) {
+            lastBarDark = dark;
+            // Peach address pill, like the main B Browser (dark peach
+            // in incognito so white text stays readable). Cached:
+            // rebuilding drawables on every refresh slowed loading.
+            GradientDrawable pill = new GradientDrawable();
+            pill.setColor(dark ? Color.rgb(0x4d, 0x3a, 0x33)
+                    : Color.rgb(0xfc, 0xe7, 0xd3));
+            pill.setCornerRadius(dp(22));
+            addressPill.setBackground(pill);
+            GradientDrawable square = new GradientDrawable();
+            square.setColor(Color.TRANSPARENT);
+            square.setCornerRadius(dp(7));
+            square.setStroke(Math.max(1, dp(1.5f)), ink);
+            tabCountButton.setBackground(square);
+        }
 
         // HTTPS lock indicator.
         String url = currentTab.url == null ? "" : currentTab.url;
@@ -960,6 +966,17 @@ public class MainActivity extends Activity {
                 && findBar.getVisibility() == View.VISIBLE) {
             closeFind();
         }
+        if (currentTab != null && currentTab != tab
+                && currentTab.sessionOpened) {
+            // Background tabs sleep: CPU/memory goes to the page the
+            // user is actually looking at, like Chrome.
+            try {
+                currentTab.session.setActive(false);
+                currentTab.session.setPriorityHint(
+                        GeckoSession.PRIORITY_DEFAULT);
+            } catch (Exception ignored) {
+            }
+        }
         currentTab = tab;
         if (!tab.sessionOpened) {
             tab.session.open(runtime);
@@ -987,6 +1004,13 @@ public class MainActivity extends Activity {
             }
         }
         geckoView.setSession(tab.session);
+        try {
+            tab.session.setActive(true);
+            tab.session.setPriorityHint(GeckoSession.PRIORITY_HIGH);
+            geckoView.coverUntilFirstPaint(tab.privateMode
+                    ? Color.rgb(0x24, 0x1f, 0x31) : Color.WHITE);
+        } catch (Exception ignored) {
+        }
         addressBar.clearFocus();
         refreshChrome();
         saveSession();
@@ -1025,8 +1049,28 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Save non-incognito tabs so they come back after the app closes. */
+    /**
+     * Save non-incognito tabs so they come back after the app closes.
+     * Debounced: page load fires many events and rebuilding the saved
+     * list for each one competed with loading. onPause flushes.
+     */
     private void saveSession() {
+        if (saveSessionQueued) return;
+        saveSessionQueued = true;
+        mainHandler.postDelayed(() -> {
+            saveSessionQueued = false;
+            doSaveSession();
+        }, 700);
+    }
+
+    private void flushSaveSession() {
+        if (saveSessionQueued) {
+            saveSessionQueued = false;
+            doSaveSession();
+        }
+    }
+
+    private void doSaveSession() {
         if (store == null) return;
         List<BrowserStore.SavedTab> saved = new ArrayList<>();
         int current = 0;
@@ -2091,7 +2135,6 @@ public class MainActivity extends Activity {
                     tab.secure = url.startsWith("https://");
                 }
                 if (!tab.privateMode) {
-                    store.recordHistory(url, tab.title);
                     saveSession();
                 }
             }
@@ -2183,7 +2226,16 @@ public class MainActivity extends Activity {
         public void onProgressChange(GeckoSession session, int progress) {
             tab.progress = progress;
             tab.loading = progress < 100;
-            if (tab == currentTab) refreshChrome();
+            if (tab == currentTab && progressBar != null) {
+                // Light update only: redrawing the whole chrome on
+                // every progress tick stole time from page loading.
+                if (tab.loading) {
+                    progressBar.setVisibility(View.VISIBLE);
+                    progressBar.setProgress(Math.max(5, progress));
+                } else {
+                    progressBar.setVisibility(View.GONE);
+                }
+            }
         }
 
         @Override
@@ -2264,9 +2316,6 @@ public class MainActivity extends Activity {
         @Override
         public GeckoResult<Boolean> onVisited(GeckoSession session, String url,
                 String lastVisitedURL, int flags) {
-            if (!tab.privateMode) {
-                store.recordHistory(url, tab.title);
-            }
             return GeckoResult.fromValue(!tab.privateMode);
         }
 
