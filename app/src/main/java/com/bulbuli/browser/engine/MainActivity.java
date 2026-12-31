@@ -15,6 +15,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.text.Editable;
@@ -104,6 +106,11 @@ public class MainActivity extends Activity {
         final GeckoSession session;
         final boolean privateMode;
         String url = "";
+        /** Page we asked Gecko to load; about:blank must never replace it. */
+        String pendingUrl = "";
+        /** Restored tab not opened yet (lazy restore keeps startup fast). */
+        boolean sessionOpened;
+        String restoreState = "";
         String title = "";
         String sessionState = "";
         boolean canGoBack;
@@ -146,6 +153,7 @@ public class MainActivity extends Activity {
     private static GeckoRuntime runtime;
 
     private BrowserStore store;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<Tab> tabs = new ArrayList<>();
     private Tab currentTab;
 
@@ -230,6 +238,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (store != null) store.flush();
         for (Tab tab : tabs) {
             if (!tab.privateMode) {
                 try {
@@ -678,7 +687,7 @@ public class MainActivity extends Activity {
         if (currentTab == null) return;
         String input = addressBar.getText().toString().trim();
         if (input.isEmpty()) return;
-        currentTab.session.loadUri(resolveInput(input));
+        loadInTab(currentTab, resolveInput(input));
         addressBar.clearFocus();
         InputMethodManager imm =
                 (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
@@ -718,13 +727,17 @@ public class MainActivity extends Activity {
         if (currentTab == null) {
             openTab(url, false, true);
         } else {
-            currentTab.session.loadUri(url);
+            loadInTab(currentTab, url);
         }
     }
 
     // ------------------------------------------------------------------ tabs
 
     private Tab createTab(boolean privateMode) {
+        return createTab(privateMode, true);
+    }
+
+    private Tab createTab(boolean privateMode, boolean openNow) {
         GeckoSessionSettings settings = new GeckoSessionSettings.Builder()
                 .usePrivateMode(privateMode)
                 .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
@@ -738,7 +751,10 @@ public class MainActivity extends Activity {
         session.setPromptDelegate(new PromptDelegate(tab));
         session.setPermissionDelegate(new PermissionDelegate(tab));
         session.setHistoryDelegate(new HistoryDelegate(tab));
-        session.open(runtime);
+        if (openNow) {
+            session.open(runtime);
+            tab.sessionOpened = true;
+        }
         tabs.add(tab);
         return tab;
     }
@@ -751,13 +767,53 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    static boolean isBlankUrl(String url) {
+        return url == null || url.isEmpty() || "about:blank".equals(url);
+    }
+
+    /**
+     * Load a page in a tab and remember the target. Gecko first reports
+     * about:blank for a fresh session; that must never overwrite the
+     * real target, get saved, and then restore as a permanent blank
+     * page (the 0.3.0 recording fault). A watchdog reloads once if the
+     * page is still blank/stuck after a few seconds.
+     */
+    private void loadInTab(Tab tab, String url) {
+        if (tab == null || isBlankUrl(url)) return;
+        tab.pendingUrl = url;
+        tab.url = url;
+        tab.loading = true;
+        tab.progress = 0;
+        if (tab.sessionOpened) {
+            tab.session.loadUri(url);
+            armBlankWatchdog(tab, url);
+        }
+        if (tab == currentTab) refreshChrome();
+    }
+
+    private void armBlankWatchdog(Tab tab, String url) {
+        mainHandler.postDelayed(() -> {
+            if (!tabs.contains(tab) || !tab.sessionOpened) return;
+            if (!url.equals(tab.pendingUrl)) return;
+            boolean stuck = isBlankUrl(tab.url)
+                    || (tab.loading && tab.progress < 10
+                            && !url.equals(tab.url));
+            if (stuck) {
+                tab.loading = true;
+                tab.progress = 0;
+                tab.url = url;
+                tab.session.loadUri(url);
+                if (tab == currentTab) refreshChrome();
+            }
+        }, 4000);
+    }
+
     /** Returns null when the tab cap is reached; callers must cope. */
     private Tab openTab(String url, boolean privateMode, boolean switchToIt) {
         if (tabLimitReached()) return null;
         Tab tab = createTab(privateMode);
-        if (url != null && !url.isEmpty()) {
-            tab.url = url;
-            tab.session.loadUri(url);
+        if (!isBlankUrl(url)) {
+            loadInTab(tab, url);
         }
         if (switchToIt) {
             switchToTab(tab);
@@ -811,7 +867,7 @@ public class MainActivity extends Activity {
     }
 
     private void duplicateTab(Tab source) {
-        if (source == null || source.url == null || source.url.isEmpty()) {
+        if (source == null || isBlankUrl(source.url)) {
             Toast.makeText(this, "No page to duplicate",
                     Toast.LENGTH_SHORT).show();
             return;
@@ -834,7 +890,8 @@ public class MainActivity extends Activity {
             return;
         }
         ClosedTab closed = closedTabs.get(closedTabs.size() - 1);
-        Tab tab = openTab(closed.url, closed.privateMode, true);
+        String reopenUrl = isBlankUrl(closed.url) ? HOME_URL : closed.url;
+        Tab tab = openTab(reopenUrl, closed.privateMode, true);
         if (tab == null) return; // cap reached; keep it for later
         closedTabs.remove(closedTabs.size() - 1);
         tab.title = closed.title;
@@ -849,6 +906,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
                 // The URL load from openTab already covers it.
             }
+            armBlankWatchdog(tab, reopenUrl);
         }
         sortTabsPinnedFirst();
         refreshChrome();
@@ -903,6 +961,31 @@ public class MainActivity extends Activity {
             closeFind();
         }
         currentTab = tab;
+        if (!tab.sessionOpened) {
+            tab.session.open(runtime);
+            tab.sessionOpened = true;
+            String target = !isBlankUrl(tab.pendingUrl)
+                    ? tab.pendingUrl : tab.url;
+            boolean restored = false;
+            if (tab.restoreState != null && !tab.restoreState.isEmpty()) {
+                try {
+                    tab.session.restoreState(GeckoSession.SessionState
+                            .fromString(tab.restoreState));
+                    restored = true;
+                } catch (Exception ignored) {
+                    restored = false;
+                }
+            }
+            if (!restored && !isBlankUrl(target)) {
+                tab.session.loadUri(target);
+            }
+            if (!isBlankUrl(target)) {
+                tab.pendingUrl = target;
+                tab.loading = true;
+                tab.progress = 0;
+                armBlankWatchdog(tab, target);
+            }
+        }
         geckoView.setSession(tab.session);
         addressBar.clearFocus();
         refreshChrome();
@@ -949,10 +1032,11 @@ public class MainActivity extends Activity {
         int current = 0;
         for (Tab tab : tabs) {
             if (tab.privateMode) continue;
-            if (tab.url == null || tab.url.isEmpty()) continue;
+            String saveUrl = !isBlankUrl(tab.url) ? tab.url : tab.pendingUrl;
+            if (isBlankUrl(saveUrl)) continue;
             if (tab == currentTab) current = saved.size();
             BrowserStore.SavedTab st = new BrowserStore.SavedTab();
-            st.url = tab.url;
+            st.url = saveUrl;
             st.title = tab.title;
             st.state = tab.sessionState;
             st.desktop = tab.desktopMode;
@@ -963,51 +1047,67 @@ public class MainActivity extends Activity {
     }
 
     private boolean restoreSavedTabs() {
-        if (store.savedTabs.isEmpty()) return false;
-        List<Tab> restored = new ArrayList<>();
-        // Pinned first, and never more than the tab cap, even if an old
-        // saved session somehow holds more.
-        List<BrowserStore.SavedTab> saved = new ArrayList<>();
+        // Drop blank tabs saved by older versions: restoring one gave a
+        // permanent about:blank page instead of the real page.
+        List<BrowserStore.SavedTab> usable = new ArrayList<>();
         for (BrowserStore.SavedTab st : store.savedTabs) {
+            if (!isBlankUrl(st.url)) usable.add(st);
+        }
+        if (usable.isEmpty()) return false;
+        List<BrowserStore.SavedTab> saved = new ArrayList<>();
+        for (BrowserStore.SavedTab st : usable) {
             if (st.pinned) saved.add(st);
         }
-        for (BrowserStore.SavedTab st : store.savedTabs) {
+        for (BrowserStore.SavedTab st : usable) {
             if (!st.pinned) saved.add(st);
         }
-        for (BrowserStore.SavedTab st : saved) {
-            if (restored.size() >= MAX_TABS) break;
-            Tab tab = createTab(false);
-            tab.url = st.url;
-            tab.title = st.title;
-            tab.desktopMode = st.desktop;
-            tab.pinned = st.pinned;
-            tab.ownKey = ownKeyForUrl(st.url);
-            if (st.desktop) {
-                applyDesktopMode(tab, false);
-            }
-            boolean restoredState = false;
-            if (st.state != null && !st.state.isEmpty()) {
-                try {
-                    tab.session.restoreState(
-                            GeckoSession.SessionState.fromString(st.state));
-                    restoredState = true;
-                } catch (Exception ignored) {
-                    restoredState = false;
-                }
-            }
-            if (!restoredState) {
-                tab.session.loadUri(st.url);
-            }
-            restored.add(tab);
-        }
-        if (restored.isEmpty()) return false;
         int index = 0;
         if (store.savedCurrentTab >= 0
                 && store.savedCurrentTab < store.savedTabs.size()) {
             int mapped = saved.indexOf(
                     store.savedTabs.get(store.savedCurrentTab));
-            if (mapped >= 0 && mapped < restored.size()) index = mapped;
+            if (mapped >= 0) index = mapped;
         }
+        List<Tab> restored = new ArrayList<>();
+        for (BrowserStore.SavedTab st : saved) {
+            if (restored.size() >= MAX_TABS) break;
+            // Only the tab the user will see opens now; the rest open
+            // lazily when tapped, so startup does not pay for every tab.
+            boolean isCurrent = restored.size() == index;
+            Tab tab = createTab(false, isCurrent);
+            tab.url = st.url;
+            tab.pendingUrl = st.url;
+            tab.title = st.title;
+            tab.desktopMode = st.desktop;
+            tab.pinned = st.pinned;
+            tab.ownKey = ownKeyForUrl(st.url);
+            tab.restoreState = st.state == null ? "" : st.state;
+            if (st.desktop) {
+                applyDesktopMode(tab, false);
+            }
+            if (isCurrent) {
+                boolean restoredState = false;
+                if (!tab.restoreState.isEmpty()) {
+                    try {
+                        tab.session.restoreState(
+                                GeckoSession.SessionState
+                                        .fromString(tab.restoreState));
+                        restoredState = true;
+                    } catch (Exception ignored) {
+                        restoredState = false;
+                    }
+                }
+                if (!restoredState) {
+                    tab.session.loadUri(st.url);
+                }
+                tab.loading = true;
+                tab.progress = 0;
+                armBlankWatchdog(tab, st.url);
+            }
+            restored.add(tab);
+        }
+        if (restored.isEmpty()) return false;
+        if (index >= restored.size()) index = 0;
         switchToTab(restored.get(index));
         return true;
     }
@@ -1978,8 +2078,15 @@ public class MainActivity extends Activity {
                 List<GeckoSession.PermissionDelegate.ContentPermission> perms,
                 Boolean hasUserGesture) {
             if (url != null) {
+                if (isBlankUrl(url) && !isBlankUrl(tab.pendingUrl)) {
+                    // Fresh-session about:blank: keep the real target,
+                    // do not save the blank page as this tab.
+                    if (tab == currentTab) refreshChrome();
+                    return;
+                }
                 boolean changed = !url.equals(tab.url);
                 tab.url = url;
+                if (!isBlankUrl(url)) tab.pendingUrl = url;
                 if (changed) {
                     tab.secure = url.startsWith("https://");
                 }
@@ -2054,7 +2161,10 @@ public class MainActivity extends Activity {
         public void onPageStart(GeckoSession session, String url) {
             tab.loading = true;
             tab.progress = 0;
-            if (url != null) tab.url = url;
+            if (!isBlankUrl(url)) {
+                tab.url = url;
+                tab.pendingUrl = url;
+            }
             if (tab == currentTab) refreshChrome();
         }
 
@@ -2132,8 +2242,11 @@ public class MainActivity extends Activity {
                 if (crashed == currentTab) {
                     geckoView.setSession(crashed.session);
                 }
-                if (crashed.url != null && !crashed.url.isEmpty()) {
-                    crashed.session.loadUri(crashed.url);
+                String target = !isBlankUrl(crashed.url)
+                        ? crashed.url : crashed.pendingUrl;
+                if (!isBlankUrl(target)) {
+                    crashed.sessionOpened = crashed.session.isOpen();
+                    loadInTab(crashed, target);
                 }
             } catch (Exception ignored) {
                 // Nothing more we can do for this tab.

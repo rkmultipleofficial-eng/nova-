@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Own on-device store for history, bookmarks, downloads, site-permission
@@ -48,6 +50,10 @@ final class BrowserStore {
     private static final int HISTORY_CAP = 500;
 
     private final File file;
+    /** Disk writes run here, never on the UI thread (slow-load fix). */
+    private final ExecutorService writer =
+            Executors.newSingleThreadExecutor();
+    private boolean writeQueued;
     final List<Entry> history = new ArrayList<>();
     final List<Entry> bookmarks = new ArrayList<>();
     final List<Entry> readingList = new ArrayList<>();
@@ -295,7 +301,33 @@ final class BrowserStore {
         }
     }
 
+    /**
+     * Queue a disk write in the background, coalescing bursts (page
+     * load fires many history/session events; writing the whole JSON
+     * synchronously for each one stalled the UI and slowed loading).
+     */
     synchronized void save() {
+        if (writeQueued) return;
+        writeQueued = true;
+        writer.execute(() -> {
+            synchronized (BrowserStore.this) {
+                writeQueued = false;
+                writeNow();
+            }
+        });
+    }
+
+    /** Write immediately (app pausing); still off the caller's path. */
+    synchronized void flush() {
+        writer.execute(() -> {
+            synchronized (BrowserStore.this) {
+                writeQueued = false;
+                writeNow();
+            }
+        });
+    }
+
+    private void writeNow() {
         try {
             JSONObject root = new JSONObject();
             JSONArray h = new JSONArray();

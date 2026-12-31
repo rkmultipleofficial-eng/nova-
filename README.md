@@ -15,7 +15,7 @@
 
 Bulbuli App Store থেকে নামান:
 https://store.bulbuli.workers.dev/apps/b-browser-engine
-এই source-এর version `0.3.0` (versionCode 4); Store listing-এ
+এই source-এর version `0.3.1` (versionCode 5); Store listing-এ
 সেই version-ই দেখানোর কথা। APK-টা Store-এর Vercel build-এ এই
 source থেকেই বানানো হয় (`build_ci.py`): GeckoView AAR ও dependency
 tree Mozilla/Google/Maven Central থেকে নামিয়ে aapt2 + javac + d8 +
@@ -24,6 +24,16 @@ zipalign + apksigner দিয়ে build হয়।
 খেয়াল: CI build prototype debug key দিয়ে sign করা — Bulbuli upload
 key নয়। পরের version-এ আসল key দিয়ে sign করলে আগেরটা uninstall
 করে নতুনটা install করতে হতে পারে।
+
+## 0.3.1-তে যা এলো
+
+- **Blank about:blank fix**: নতুন session-এর প্রথম about:blank আর
+  আসল page-এর ঠিকানা মুছে save হয় না; পুরনো save করা blank tab
+  restore-এ বাদ যায়; page আটকে থাকলে watchdog একবার আবার load করে।
+- **Slow load fix**: history/session-এর file লেখা এখন background-এ
+  হয় (আগে প্রতিটা event-এ UI thread-এ পুরো JSON লেখা হতো);
+  restore-এ শুধু চলতি tab আগে খোলে, বাকি tab tap করলে খোলে।
+- 0.3.1 phone-এ পরীক্ষা বাকি।
 
 ## 0.3.0-তে যা এলো
 
@@ -66,4 +76,4 @@ Reader mode, password saving, sync (B Account দিয়ে sync এখনো 
 menu entry শুধু website-এর tab খোলে), extensions UI, floating
 windows, mouse controller, Desktop Mode পুরোটা (শুধু Desktop site
 toggle আছে), download pause/resume, নিজের translate engine।
-0.3.0 phone-এ পরীক্ষা বাকি।
+0.3.1 phone-এ পরীক্ষা বাকি।

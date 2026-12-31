@@ -222,7 +222,7 @@ def main():
          "--extra-packages", extra,
          "--auto-add-overlay",
          "--min-sdk-version", "26", "--target-sdk-version", "35",
-         "--version-code", "4", "--version-name", "0.3.0"] + compiled)
+         "--version-code", "5", "--version-name", "0.3.1"] + compiled)
 
     # ---- compile -----------------------------------------------------------
     sources = []
