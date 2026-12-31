@@ -114,6 +114,8 @@ public class MainActivity extends Activity {
         /** Restored tab not opened yet (lazy restore keeps startup fast). */
         boolean sessionOpened;
         String restoreState = "";
+        /** Tab that opened this popup (login windows return there). */
+        Tab opener;
         String title = "";
         String sessionState = "";
         boolean canGoBack;
@@ -1294,6 +1296,7 @@ public class MainActivity extends Activity {
                 "Strict tracking protection");
         tracking.setCheckable(true);
         tracking.setChecked(store.trackingStrict);
+        menu.getMenu().add(0, 38, order++, "Gmail login");
         menu.getMenu().add(0, 36, order++, isDefaultBrowser()
                 ? "Default browser: B Browser Nova"
                 : "Set as default browser");
@@ -1389,6 +1392,12 @@ public class MainActivity extends Activity {
                             : "Standard tracking protection "
                                     + "(some sites work better)",
                             Toast.LENGTH_LONG).show();
+                    return true;
+                case 38:
+                    openOwnTab("gmail",
+                            "https://accounts.google.com/ServiceLogin"
+                                    + "?service=mail&continue="
+                                    + "https%3A%2F%2Fmail.google.com%2Fmail%2F");
                     return true;
                 case 36:
                     requestDefaultBrowser();
@@ -2277,9 +2286,17 @@ public class MainActivity extends Activity {
                         Toast.LENGTH_LONG).show();
                 return GeckoResult.fromValue(tab.session);
             }
-            Tab newTab = openTab(uri, tab.privateMode, true);
-            return GeckoResult.fromValue(
-                    newTab == null ? tab.session : newTab.session);
+            Tab newTab = createTab(tab.privateMode);
+            newTab.opener = tab;
+            if (!isBlankUrl(uri)) {
+                newTab.url = uri;
+                newTab.pendingUrl = uri;
+            }
+            newTab.loading = true;
+            newTab.progress = 0;
+            switchToTab(newTab);
+            saveSession();
+            return GeckoResult.fromValue(newTab.session);
         }
     }
 
@@ -2357,6 +2374,29 @@ public class MainActivity extends Activity {
                 saveSession();
             }
             if (tab == currentTab) refreshChrome();
+        }
+
+        @Override
+        public void onCloseRequest(GeckoSession session) {
+            // Login popups close themselves when done (window.close):
+            // remove the popup tab and return to the page that opened
+            // it, so the signed-in page is in front again.
+            Tab opener = tab.opener;
+            int index = tabs.indexOf(tab);
+            if (index < 0) return;
+            tabs.remove(tab);
+            try {
+                tab.session.close();
+            } catch (Exception ignored) {
+            }
+            if (tabs.isEmpty()) {
+                openTab(HOME_URL, false, true);
+            } else if (opener != null && tabs.contains(opener)) {
+                switchToTab(opener);
+            } else {
+                switchToTab(tabs.get(Math.min(index, tabs.size() - 1)));
+            }
+            saveSession();
         }
 
         @Override
