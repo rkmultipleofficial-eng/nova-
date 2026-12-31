@@ -22,7 +22,7 @@ BT = os.environ["BUILD_TOOLS"]
 AJAR = os.environ["ANDROID_JAR"]
 JAVA_HOME = os.environ.get("JAVA_HOME", "")
 WORK = os.path.join(ROOT, "build-manual")
-OUT_APK = os.path.join(ROOT, "BBrowserEngine-0.2.1.apk")
+OUT_APK = os.path.join(ROOT, "BBrowserEngine-0.3.0.apk")
 PACKAGE = "com.bulbuli.browser.engine"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 TOOLS = "{http://schemas.android.com/tools}"
@@ -222,7 +222,7 @@ def main():
          "--extra-packages", extra,
          "--auto-add-overlay",
          "--min-sdk-version", "26", "--target-sdk-version", "35",
-         "--version-code", "3", "--version-name", "0.2.1"] + compiled)
+         "--version-code", "4", "--version-name", "0.3.0"] + compiled)
 
     # ---- compile -----------------------------------------------------------
     sources = []

@@ -1,6 +1,8 @@
 # B Browser Nova (prototype)
 
 আলাদা prototype app — বর্তমান live B Browser (WebView) এতে বদলায় না।
+পরিকল্পনা: এটাই শেষে মূল B Browser হবে, নাম থাকবে B Browser;
+এখন prototype নামই থাকছে।
 
 - Package: `com.bulbuli.browser.engine`, নাম: B Browser Nova
 - Engine: **Nova** — Mozilla GeckoView `162.0.20261218144139` (arm64-v8a)
@@ -13,19 +15,45 @@
 
 Bulbuli App Store থেকে নামান:
 https://store.bulbuli.workers.dev/apps/b-browser-engine
-বর্তমান version `0.2.1` (versionCode 3)। APK-টা Store-এর Vercel
-build-এ এই source থেকেই বানানো হয় (`build_ci.py`): GeckoView AAR ও
-dependency tree Mozilla/Google/Maven Central থেকে নামিয়ে
-aapt2 + javac + d8 + zipalign + apksigner দিয়ে build হয়।
+এই source-এর version `0.3.0` (versionCode 4); Store listing-এ
+সেই version-ই দেখানোর কথা। APK-টা Store-এর Vercel build-এ এই
+source থেকেই বানানো হয় (`build_ci.py`): GeckoView AAR ও dependency
+tree Mozilla/Google/Maven Central থেকে নামিয়ে aapt2 + javac + d8 +
+zipalign + apksigner দিয়ে build হয়।
 
 খেয়াল: CI build prototype debug key দিয়ে sign করা — Bulbuli upload
 key নয়। পরের version-এ আসল key দিয়ে sign করলে আগেরটা uninstall
 করে নতুনটা install করতে হতে পারে।
 
-## যা কাজ করে
+## 0.3.0-তে যা এলো
 
-- Chrome-মতো উপরের bar, address/search (Bulbuli Search), একাধিক tab,
-  page-by-page back, Desktop site toggle, incognito tab, popup নতুন tab-এ
+- **Layout fix**: Android 15 edge-to-edge-এ status bar / navigation
+  bar / cutout-এর জায়গা ছেড়ে layout বসে — উপরের bar আর ঘড়ি/charge
+  আইকনের সঙ্গে মেশে না। Status bar-এর রঙ bar-এর সঙ্গে মেলে, আইকন
+  light/dark ঠিক থাকে (incognito dark হলে উল্টো)। Error screen-এও
+  একই নিয়ম।
+- **Chrome-মতো mobile top bar** মূল B Browser-এর মতো: home আইকন,
+  peach address pill (ভিতরে site-info/lock, live URL দেখায়), +
+  (new tab), tab-count square, ⋮ menu। Back/forward/reload এখন
+  menu-তে; system back আগের মতো page-by-page।
+- **Tab cap 16** সব পথে: new tab, popup (cap-এ popup একই tab-এ
+  খোলে), restore, duplicate।
+- Reopen closed tab, duplicate tab, share page, copy link।
+- Translate to Bengali — সৎ কথা: নিজের translate engine এখনো নেই,
+  menu থেকে Google Translate-এর পেজ নতুন tab-এ খোলে।
+- Reading list: save/list/open/delete, phone-এই persist থাকে;
+  incognito পেজ save হয় না।
+- Pin tab: তালিকায় সবার আগে, close করতে গেলে আগে জিজ্ঞেস করে,
+  সাধারণ tab-এর pin app বন্ধ করলেও থাকে (incognito pin থাকে না)।
+- Menu থেকে B Account / B Mail / Bulbuli AI / App Store — প্রতিটা
+  নিজের tab-এ, আগের tab থাকলে সেটাই সামনে আসে (duplicate নয়)।
+  Home-ও একই নিয়মে নিজের tab-এ।
+- Tracking protection strict/standard toggle menu-তে; default strict।
+
+## যা কাজ করে (আগের থেকে)
+
+- Address/search (Bulbuli Search), একাধিক tab, page-by-page back,
+  Desktop site toggle, incognito tab, popup নতুন tab-এ
 - Strict tracking protection: ad/analytics/social/cryptomining/
   fingerprinting tracker block, cookie isolation
 - History, Bookmarks, Downloads, Find in page, file upload, HTTPS lock,
@@ -34,6 +62,8 @@ key নয়। পরের version-এ আসল key দিয়ে sign ক
 
 ## যা এখনো নেই
 
-Translate, reader, password saving, sync/B Account, extensions UI,
-floating windows, mouse controller, download pause/resume।
-Phone-এ পরীক্ষা বাকি।
+Reader mode, password saving, sync (B Account দিয়ে sync এখনো হয় না —
+menu entry শুধু website-এর tab খোলে), extensions UI, floating
+windows, mouse controller, Desktop Mode পুরোটা (শুধু Desktop site
+toggle আছে), download pause/resume, নিজের translate engine।
+0.3.0 phone-এ পরীক্ষা বাকি।

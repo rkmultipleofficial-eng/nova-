@@ -42,6 +42,7 @@ final class BrowserStore {
         String title = "";
         String state = "";    // GeckoSession.SessionState string, may be empty
         boolean desktop;
+        boolean pinned;
     }
 
     private static final int HISTORY_CAP = 500;
@@ -49,11 +50,14 @@ final class BrowserStore {
     private final File file;
     final List<Entry> history = new ArrayList<>();
     final List<Entry> bookmarks = new ArrayList<>();
+    final List<Entry> readingList = new ArrayList<>();
     final List<Download> downloads = new ArrayList<>();
     /** key "origin|permission" -> Boolean allow. Non-private only. */
     final Map<String, Boolean> permissions = new HashMap<>();
     final List<SavedTab> savedTabs = new ArrayList<>();
     int savedCurrentTab = 0;
+    /** Strict enhanced tracking protection; on unless the user turns it off. */
+    boolean trackingStrict = true;
 
     BrowserStore(Context context) {
         file = new File(context.getFilesDir(), "browser_store.json");
@@ -125,6 +129,36 @@ final class BrowserStore {
 
     synchronized void removeBookmark(String url) {
         bookmarks.removeIf(e -> e.url.equals(url));
+        save();
+    }
+
+    // -------------------------------------------------------- reading list
+
+    synchronized boolean isInReadingList(String url) {
+        if (url == null) return false;
+        for (Entry e : readingList) {
+            if (e.url.equals(url)) return true;
+        }
+        return false;
+    }
+
+    synchronized void addToReadingList(String url, String title) {
+        if (url == null || url.isEmpty() || isInReadingList(url)) return;
+        Entry e = new Entry();
+        e.url = url;
+        e.title = title == null ? "" : title;
+        e.time = System.currentTimeMillis();
+        readingList.add(0, e);
+        save();
+    }
+
+    synchronized void removeFromReadingList(String url) {
+        readingList.removeIf(e -> e.url.equals(url));
+        save();
+    }
+
+    synchronized void setTrackingStrict(boolean strict) {
+        trackingStrict = strict;
         save();
     }
 
@@ -201,6 +235,17 @@ final class BrowserStore {
                     if (!e.url.isEmpty()) bookmarks.add(e);
                 }
             }
+            JSONArray r = root.optJSONArray("readingList");
+            if (r != null) {
+                for (int i = 0; i < r.length(); i++) {
+                    JSONObject o = r.getJSONObject(i);
+                    Entry e = new Entry();
+                    e.url = o.optString("url");
+                    e.title = o.optString("title");
+                    e.time = o.optLong("time");
+                    if (!e.url.isEmpty()) readingList.add(e);
+                }
+            }
             JSONArray d = root.optJSONArray("downloads");
             if (d != null) {
                 for (int i = 0; i < d.length(); i++) {
@@ -239,10 +284,12 @@ final class BrowserStore {
                     st.title = o.optString("title");
                     st.state = o.optString("state");
                     st.desktop = o.optBoolean("desktop");
+                    st.pinned = o.optBoolean("pinned");
                     if (!st.url.isEmpty()) savedTabs.add(st);
                 }
             }
             savedCurrentTab = root.optInt("currentTab", 0);
+            trackingStrict = root.optBoolean("trackingStrict", true);
         } catch (Exception ignored) {
             // Corrupt store must not stop the browser from opening.
         }
@@ -263,6 +310,12 @@ final class BrowserStore {
                         .put("title", e.title).put("time", e.time));
             }
             root.put("bookmarks", b);
+            JSONArray r = new JSONArray();
+            for (Entry e : readingList) {
+                r.put(new JSONObject().put("url", e.url)
+                        .put("title", e.title).put("time", e.time));
+            }
+            root.put("readingList", r);
             JSONArray d = new JSONArray();
             for (Download dl : downloads) {
                 d.put(new JSONObject().put("name", dl.name).put("uri", dl.uri)
@@ -279,10 +332,12 @@ final class BrowserStore {
             JSONArray t = new JSONArray();
             for (SavedTab st : savedTabs) {
                 t.put(new JSONObject().put("url", st.url).put("title", st.title)
-                        .put("state", st.state).put("desktop", st.desktop));
+                        .put("state", st.state).put("desktop", st.desktop)
+                        .put("pinned", st.pinned));
             }
             root.put("tabs", t);
             root.put("currentTab", savedCurrentTab);
+            root.put("trackingStrict", trackingStrict);
 
             File tmp = new File(file.getParentFile(), file.getName() + ".tmp");
             try (FileOutputStream out = new FileOutputStream(tmp)) {

@@ -4,6 +4,8 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -20,9 +22,12 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.graphics.Insets;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.MimeTypeMap;
@@ -76,6 +81,18 @@ public class MainActivity extends Activity {
     private static final String HOME_URL = "https://search.bulbuli.workers.dev/";
     private static final String SEARCH_URL =
             "https://search.bulbuli.workers.dev/search?q=";
+    // Bulbuli's own places; each opens in its own tab (see openOwnTab).
+    private static final String B_ACCOUNT_URL =
+            "https://mail.bulbuli.workers.dev/account";
+    private static final String B_MAIL_URL =
+            "https://mail.bulbuli.workers.dev/mail";
+    private static final String BULBULI_AI_URL =
+            "https://ai.bulbuli.workers.dev/";
+    private static final String APP_STORE_URL =
+            "https://store.bulbuli.workers.dev/";
+
+    /** Hard tab cap on every path that can create a tab. */
+    private static final int MAX_TABS = 16;
 
     private static final int REQ_ANDROID_PERMS = 1001;
     private static final int REQ_SITE_PERMS = 1002;
@@ -94,6 +111,9 @@ public class MainActivity extends Activity {
         boolean loading;
         int progress;
         boolean desktopMode;
+        boolean pinned;
+        /** "home"/"account"/"mail"/"ai"/"store" for Bulbuli's own tabs. */
+        String ownKey = "";
         boolean secure;
         String securityHost = "";
         String certificateSubject = "";
@@ -110,19 +130,32 @@ public class MainActivity extends Activity {
         void run(boolean granted);
     }
 
+    /** A closed tab, for "Reopen closed tab". Memory only, never saved. */
+    private static final class ClosedTab {
+        String url = "";
+        String title = "";
+        String state = "";
+        boolean privateMode;
+        boolean desktop;
+        boolean pinned;
+        String ownKey = "";
+    }
+
+    private final List<ClosedTab> closedTabs = new ArrayList<>();
+
     private static GeckoRuntime runtime;
 
     private BrowserStore store;
     private final List<Tab> tabs = new ArrayList<>();
     private Tab currentTab;
 
+    private LinearLayout rootLayout;
     private LinearLayout topBar;
-    private TextView backButton;
-    private TextView forwardButton;
+    private LinearLayout addressPill;
     private TextView homeButton;
     private ImageView lockButton;
     private EditText addressBar;
-    private TextView reloadButton;
+    private TextView newTabButton;
     private TextView tabCountButton;
     private TextView menuButton;
     private ProgressBar progressBar;
@@ -155,8 +188,15 @@ public class MainActivity extends Activity {
                     + String.valueOf(t.getMessage())
                     + "\n\nPlease send a screenshot of this screen.");
             message.setTextSize(16);
-            message.setPadding(dp(24), dp(48), dp(24), dp(24));
-            setContentView(message);
+            message.setTextColor(Color.rgb(0x1c, 0x1c, 0x1e));
+            message.setPadding(dp(24), dp(24), dp(24), dp(24));
+            LinearLayout errorRoot = new LinearLayout(this);
+            errorRoot.setOrientation(LinearLayout.VERTICAL);
+            errorRoot.setBackgroundColor(Color.WHITE);
+            errorRoot.addView(message);
+            applyWindowInsets(errorRoot);
+            applySystemBarColors(false);
+            setContentView(errorRoot);
         }
     }
 
@@ -164,21 +204,8 @@ public class MainActivity extends Activity {
         store = new BrowserStore(this);
         if (runtime == null) {
             runtime = GeckoRuntime.create(this);
-            // Stronger than Chrome by default: strict enhanced tracking
-            // protection (ads, analytics, social, cryptomining,
-            // fingerprinting, email trackers), strict social tracking
-            // protection and first-party cookie isolation.
-            ContentBlocking.Settings blocking =
-                    runtime.getSettings().getContentBlocking();
-            blocking.setEnhancedTrackingProtectionLevel(
-                    ContentBlocking.EtpLevel.STRICT);
-            blocking.setAntiTracking(ContentBlocking.AntiTracking.STRICT);
-            blocking.setStrictSocialTrackingProtection(true);
-            blocking.setCookieBehavior(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS);
-            blocking.setCookieBehaviorPrivateMode(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS);
         }
+        applyTrackingProtection(store.trackingStrict);
         buildUi();
 
         Intent intent = getIntent();
@@ -232,10 +259,95 @@ public class MainActivity extends Activity {
         return button;
     }
 
+    /**
+     * Android 15 draws edge-to-edge: without this the top bar sits inside
+     * the status bar and the clock/battery icons mix into it. Pad the
+     * root by status bar (top), navigation bar / keyboard (bottom) and
+     * display cutout (sides) so nothing overlaps the system bars.
+     */
+    private void applyWindowInsets(View root) {
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int left;
+            int top;
+            int right;
+            int bottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.displayCutout());
+                Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                left = bars.left;
+                top = bars.top;
+                right = bars.right;
+                bottom = Math.max(bars.bottom, ime.bottom);
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            v.setPadding(left, top, right, bottom);
+            // WindowInsets.CONSUMED only exists on API 30+.
+            return Build.VERSION.SDK_INT >= 30
+                    ? WindowInsets.CONSUMED
+                    : insets.consumeSystemWindowInsets();
+        });
+    }
+
+    /** Status/navigation bar colour matches the top bar; icons flip with it. */
+    private void applySystemBarColors(boolean dark) {
+        int bar = dark ? Color.rgb(0x24, 0x1f, 0x31)
+                : Color.rgb(0xf7, 0xf7, 0xf8);
+        getWindow().setStatusBarColor(bar);
+        getWindow().setNavigationBarColor(bar);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller =
+                    getWindow().getInsetsController();
+            if (controller != null) {
+                int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(dark ? 0 : light, light);
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            int visibility = decor.getSystemUiVisibility();
+            decor.setSystemUiVisibility(
+                    dark ? visibility & ~light : visibility | light);
+        }
+    }
+
+    /**
+     * Strict (default): strict enhanced tracking protection (ads,
+     * analytics, social, cryptomining, fingerprinting, email trackers),
+     * strict social tracking protection, first-party cookie isolation.
+     * Standard: Gecko's default level for sites that break under strict.
+     */
+    private void applyTrackingProtection(boolean strict) {
+        ContentBlocking.Settings blocking =
+                runtime.getSettings().getContentBlocking();
+        blocking.setEnhancedTrackingProtectionLevel(strict
+                ? ContentBlocking.EtpLevel.STRICT
+                : ContentBlocking.EtpLevel.DEFAULT);
+        blocking.setAntiTracking(strict
+                ? ContentBlocking.AntiTracking.STRICT
+                : ContentBlocking.AntiTracking.DEFAULT);
+        blocking.setStrictSocialTrackingProtection(strict);
+        blocking.setCookieBehavior(strict
+                ? ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+                : ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY);
+        blocking.setCookieBehaviorPrivateMode(strict
+                ? ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+                : ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY);
+    }
+
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
+        rootLayout = root;
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.WHITE);
+        root.setBackgroundColor(Color.rgb(0xf7, 0xf7, 0xf8));
+        applyWindowInsets(root);
 
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -243,14 +355,20 @@ public class MainActivity extends Activity {
         topBar.setPadding(dp(2), dp(4), dp(2), dp(4));
         topBar.setBackgroundColor(Color.rgb(0xf7, 0xf7, 0xf8));
 
-        backButton = barButton("←", "Back");
-        forwardButton = barButton("→", "Forward");
+        // Chrome-like mobile bar, same as the main B Browser: home,
+        // peach address pill (site-info inside), +, tab-count square, menu.
+        // Back/forward/reload live in the menu; system back is page-by-page.
         homeButton = barButton("⌂", "Home");
+
+        addressPill = new LinearLayout(this);
+        addressPill.setOrientation(LinearLayout.HORIZONTAL);
+        addressPill.setGravity(Gravity.CENTER_VERTICAL);
+        addressPill.setPadding(dp(4), 0, dp(4), 0);
 
         lockButton = new ImageView(this);
         lockButton.setContentDescription("Site security");
         lockButton.setPadding(dp(6), dp(6), dp(2), dp(6));
-        lockButton.setLayoutParams(new LinearLayout.LayoutParams(dp(30), dp(48)));
+        lockButton.setLayoutParams(new LinearLayout.LayoutParams(dp(30), dp(44)));
         lockButton.setBackgroundResource(android.R.drawable.list_selector_background);
         lockButton.setOnClickListener(v -> showSecurityInfo());
 
@@ -260,33 +378,36 @@ public class MainActivity extends Activity {
         addressBar.setTextSize(15);
         addressBar.setTextColor(Color.rgb(0x1c, 0x1c, 0x1e));
         addressBar.setHintTextColor(Color.rgb(0x8a, 0x8a, 0x8e));
-        addressBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        addressBar.setPadding(dp(4), dp(8), dp(8), dp(8));
         addressBar.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_URI
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         addressBar.setImeOptions(EditorInfo.IME_ACTION_GO);
         addressBar.setSelectAllOnFocus(true);
-        GradientDrawable pill = new GradientDrawable();
-        pill.setColor(Color.rgb(0xe9, 0xe9, 0xec));
-        pill.setCornerRadius(dp(22));
-        addressBar.setBackground(pill);
-        LinearLayout.LayoutParams addressParams = new LinearLayout.LayoutParams(
+        addressBar.setBackgroundColor(Color.TRANSPARENT);
+        addressBar.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        addressPill.addView(lockButton);
+        addressPill.addView(addressBar);
+        LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        addressParams.setMargins(dp(2), 0, dp(2), 0);
-        addressBar.setLayoutParams(addressParams);
+        pillParams.setMargins(dp(2), 0, dp(2), 0);
+        addressPill.setLayoutParams(pillParams);
 
-        reloadButton = barButton("↻", "Reload");
+        newTabButton = barButton("+", "New tab");
+        newTabButton.setTextSize(24);
         tabCountButton = barButton("1", "Tabs");
-        tabCountButton.setTextSize(14);
+        tabCountButton.setTextSize(13);
         tabCountButton.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams tabCountParams =
+                new LinearLayout.LayoutParams(dp(34), dp(34));
+        tabCountParams.setMargins(dp(4), 0, dp(2), 0);
+        tabCountButton.setLayoutParams(tabCountParams);
         menuButton = barButton("⋮", "Menu");
 
-        topBar.addView(backButton);
-        topBar.addView(forwardButton);
         topBar.addView(homeButton);
-        topBar.addView(lockButton);
-        topBar.addView(addressBar);
-        topBar.addView(reloadButton);
+        topBar.addView(addressPill);
+        topBar.addView(newTabButton);
         topBar.addView(tabCountButton);
         topBar.addView(menuButton);
         root.addView(topBar, new LinearLayout.LayoutParams(
@@ -310,29 +431,8 @@ public class MainActivity extends Activity {
 
         setContentView(root);
 
-        backButton.setOnClickListener(v -> {
-            if (currentTab != null && currentTab.canGoBack) {
-                currentTab.session.goBack();
-            }
-        });
-        forwardButton.setOnClickListener(v -> {
-            if (currentTab != null && currentTab.canGoForward) {
-                currentTab.session.goForward();
-            }
-        });
-        homeButton.setOnClickListener(v -> {
-            if (currentTab != null) {
-                currentTab.session.loadUri(HOME_URL);
-            }
-        });
-        reloadButton.setOnClickListener(v -> {
-            if (currentTab == null) return;
-            if (currentTab.loading) {
-                currentTab.session.stop();
-            } else {
-                currentTab.session.reload();
-            }
-        });
+        homeButton.setOnClickListener(v -> openOwnTab("home", HOME_URL));
+        newTabButton.setOnClickListener(v -> openTab(HOME_URL, false, true));
         tabCountButton.setOnClickListener(v -> showTabSwitcher());
         menuButton.setOnClickListener(this::showMenu);
 
@@ -459,20 +559,34 @@ public class MainActivity extends Activity {
     private void refreshChrome() {
         if (currentTab == null) return;
         boolean dark = currentTab.privateMode;
-        topBar.setBackgroundColor(dark
-                ? Color.rgb(0x24, 0x1f, 0x31) : Color.rgb(0xf7, 0xf7, 0xf8));
+        int barColor = dark ? Color.rgb(0x24, 0x1f, 0x31)
+                : Color.rgb(0xf7, 0xf7, 0xf8);
+        topBar.setBackgroundColor(barColor);
+        // The inset padding area above/below the bar takes the bar colour,
+        // and the system icons flip so the clock stays readable.
+        rootLayout.setBackgroundColor(barColor);
+        applySystemBarColors(dark);
         int ink = dark ? Color.WHITE : Color.rgb(0x1c, 0x1c, 0x1e);
-        backButton.setTextColor(ink);
-        forwardButton.setTextColor(ink);
         homeButton.setTextColor(ink);
-        reloadButton.setTextColor(ink);
+        newTabButton.setTextColor(ink);
         tabCountButton.setTextColor(ink);
         menuButton.setTextColor(ink);
         addressBar.setTextColor(ink);
+        addressBar.setHintTextColor(dark
+                ? Color.rgb(0xc9, 0xb8, 0xae) : Color.rgb(0x8a, 0x6d, 0x5a));
+        // Peach address pill, like the main B Browser (dark peach in
+        // incognito so white text stays readable).
         GradientDrawable pill = new GradientDrawable();
-        pill.setColor(dark ? Color.rgb(0x3a, 0x33, 0x4d) : Color.rgb(0xe9, 0xe9, 0xec));
+        pill.setColor(dark ? Color.rgb(0x4d, 0x3a, 0x33)
+                : Color.rgb(0xfc, 0xe7, 0xd3));
         pill.setCornerRadius(dp(22));
-        addressBar.setBackground(pill);
+        addressPill.setBackground(pill);
+        // Tab-count square outline.
+        GradientDrawable square = new GradientDrawable();
+        square.setColor(Color.TRANSPARENT);
+        square.setCornerRadius(dp(7));
+        square.setStroke(Math.max(1, dp(1.5f)), ink);
+        tabCountButton.setBackground(square);
 
         // HTTPS lock indicator.
         String url = currentTab.url == null ? "" : currentTab.url;
@@ -490,10 +604,6 @@ public class MainActivity extends Activity {
             lockButton.setContentDescription("Site information");
         }
 
-        backButton.setAlpha(currentTab.canGoBack ? 1f : 0.3f);
-        forwardButton.setAlpha(currentTab.canGoForward ? 1f : 0.3f);
-        reloadButton.setText(currentTab.loading ? "✕" : "↻");
-        reloadButton.setContentDescription(currentTab.loading ? "Stop" : "Reload");
         tabCountButton.setText(String.valueOf(tabs.size()));
         if (!addressFocused) {
             if (!url.equals(addressBar.getText().toString())) {
@@ -633,7 +743,17 @@ public class MainActivity extends Activity {
         return tab;
     }
 
+    /** True (with a message) when no new tab may be created. */
+    private boolean tabLimitReached() {
+        if (tabs.size() < MAX_TABS) return false;
+        Toast.makeText(this, "Tab limit reached (" + MAX_TABS
+                + "). Close a tab first.", Toast.LENGTH_LONG).show();
+        return true;
+    }
+
+    /** Returns null when the tab cap is reached; callers must cope. */
     private Tab openTab(String url, boolean privateMode, boolean switchToIt) {
+        if (tabLimitReached()) return null;
         Tab tab = createTab(privateMode);
         if (url != null && !url.isEmpty()) {
             tab.url = url;
@@ -646,6 +766,135 @@ public class MainActivity extends Activity {
         }
         saveSession();
         return tab;
+    }
+
+    /** Which Bulbuli place a URL belongs to, or "" for ordinary pages. */
+    private static String ownKeyForUrl(String url) {
+        if (url == null) return "";
+        String host = hostOf(url);
+        String path = "";
+        try {
+            String p = Uri.parse(url).getPath();
+            path = p == null ? "" : p;
+        } catch (Exception ignored) {
+        }
+        if ("search.bulbuli.workers.dev".equals(host)
+                && (path.isEmpty() || "/".equals(path))) return "home";
+        if ("mail.bulbuli.workers.dev".equals(host)
+                && path.startsWith("/account")) return "account";
+        if ("mail.bulbuli.workers.dev".equals(host)
+                && path.startsWith("/mail")) return "mail";
+        if ("ai.bulbuli.workers.dev".equals(host)) return "ai";
+        if ("store.bulbuli.workers.dev".equals(host)) return "store";
+        return "";
+    }
+
+    /**
+     * Bulbuli's own places (Home, B Account, B Mail, Bulbuli AI, App
+     * Store) each live in their own tab: if that tab already exists it
+     * comes to the front instead of opening a duplicate.
+     */
+    private void openOwnTab(String key, String url) {
+        for (Tab tab : tabs) {
+            if (!tab.privateMode && (key.equals(tab.ownKey)
+                    || key.equals(ownKeyForUrl(tab.url)))) {
+                tab.ownKey = key;
+                switchToTab(tab);
+                return;
+            }
+        }
+        Tab tab = openTab(url, false, true);
+        if (tab != null) {
+            tab.ownKey = key;
+            saveSession();
+        }
+    }
+
+    private void duplicateTab(Tab source) {
+        if (source == null || source.url == null || source.url.isEmpty()) {
+            Toast.makeText(this, "No page to duplicate",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Tab copy = openTab(source.url, source.privateMode, true);
+        if (copy != null) {
+            copy.title = source.title;
+            copy.desktopMode = source.desktopMode;
+            if (copy.desktopMode) applyDesktopMode(copy, true);
+            // A duplicate is an ordinary tab: not pinned, not a Bulbuli tab.
+            refreshChrome();
+            saveSession();
+        }
+    }
+
+    private void reopenClosedTab() {
+        if (closedTabs.isEmpty()) {
+            Toast.makeText(this, "No closed tab to reopen",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ClosedTab closed = closedTabs.get(closedTabs.size() - 1);
+        Tab tab = openTab(closed.url, closed.privateMode, true);
+        if (tab == null) return; // cap reached; keep it for later
+        closedTabs.remove(closedTabs.size() - 1);
+        tab.title = closed.title;
+        tab.desktopMode = closed.desktop;
+        tab.pinned = closed.pinned;
+        tab.ownKey = closed.ownKey;
+        if (tab.desktopMode) applyDesktopMode(tab, true);
+        if (closed.state != null && !closed.state.isEmpty()) {
+            try {
+                tab.session.restoreState(
+                        GeckoSession.SessionState.fromString(closed.state));
+            } catch (Exception ignored) {
+                // The URL load from openTab already covers it.
+            }
+        }
+        sortTabsPinnedFirst();
+        refreshChrome();
+        saveSession();
+    }
+
+    /** Pinned tabs always sit at the front of the tab list. */
+    private void sortTabsPinnedFirst() {
+        List<Tab> sorted = new ArrayList<>();
+        for (Tab tab : tabs) {
+            if (tab.pinned) sorted.add(tab);
+        }
+        for (Tab tab : tabs) {
+            if (!tab.pinned) sorted.add(tab);
+        }
+        tabs.clear();
+        tabs.addAll(sorted);
+    }
+
+    private void togglePin(Tab tab) {
+        if (tab == null) return;
+        tab.pinned = !tab.pinned;
+        sortTabsPinnedFirst();
+        saveSession();
+        Toast.makeText(this, tab.pinned
+                ? "Tab pinned" + (tab.privateMode
+                        ? " (incognito pins are not saved)" : "")
+                : "Tab unpinned", Toast.LENGTH_SHORT).show();
+    }
+
+    /** Closing a pinned tab asks first, so it cannot vanish by accident. */
+    private void requestCloseTab(Tab tab) {
+        if (tab == null) return;
+        if (!tab.pinned) {
+            closeTab(tab);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Pinned tab")
+                .setMessage("This tab is pinned. Unpin and close it?")
+                .setPositiveButton("Unpin and close", (d, w) -> {
+                    tab.pinned = false;
+                    closeTab(tab);
+                })
+                .setNegativeButton("Keep tab", null)
+                .show();
     }
 
     private void switchToTab(Tab tab) {
@@ -663,6 +912,18 @@ public class MainActivity extends Activity {
     private void closeTab(Tab tab) {
         int index = tabs.indexOf(tab);
         if (index < 0) return;
+        if (tab.url != null && !tab.url.isEmpty()) {
+            ClosedTab closed = new ClosedTab();
+            closed.url = tab.url;
+            closed.title = tab.title;
+            closed.state = tab.privateMode ? "" : tab.sessionState;
+            closed.privateMode = tab.privateMode;
+            closed.desktop = tab.desktopMode;
+            closed.pinned = tab.pinned;
+            closed.ownKey = tab.ownKey;
+            closedTabs.add(closed);
+            while (closedTabs.size() > MAX_TABS) closedTabs.remove(0);
+        }
         tabs.remove(tab);
         try {
             tab.session.close();
@@ -695,6 +956,7 @@ public class MainActivity extends Activity {
             st.title = tab.title;
             st.state = tab.sessionState;
             st.desktop = tab.desktopMode;
+            st.pinned = tab.pinned;
             saved.add(st);
         }
         store.saveSession(saved, current);
@@ -703,11 +965,23 @@ public class MainActivity extends Activity {
     private boolean restoreSavedTabs() {
         if (store.savedTabs.isEmpty()) return false;
         List<Tab> restored = new ArrayList<>();
-        for (BrowserStore.SavedTab st : new ArrayList<>(store.savedTabs)) {
+        // Pinned first, and never more than the tab cap, even if an old
+        // saved session somehow holds more.
+        List<BrowserStore.SavedTab> saved = new ArrayList<>();
+        for (BrowserStore.SavedTab st : store.savedTabs) {
+            if (st.pinned) saved.add(st);
+        }
+        for (BrowserStore.SavedTab st : store.savedTabs) {
+            if (!st.pinned) saved.add(st);
+        }
+        for (BrowserStore.SavedTab st : saved) {
+            if (restored.size() >= MAX_TABS) break;
             Tab tab = createTab(false);
             tab.url = st.url;
             tab.title = st.title;
             tab.desktopMode = st.desktop;
+            tab.pinned = st.pinned;
+            tab.ownKey = ownKeyForUrl(st.url);
             if (st.desktop) {
                 applyDesktopMode(tab, false);
             }
@@ -727,7 +1001,13 @@ public class MainActivity extends Activity {
             restored.add(tab);
         }
         if (restored.isEmpty()) return false;
-        int index = Math.max(0, Math.min(store.savedCurrentTab, restored.size() - 1));
+        int index = 0;
+        if (store.savedCurrentTab >= 0
+                && store.savedCurrentTab < store.savedTabs.size()) {
+            int mapped = saved.indexOf(
+                    store.savedTabs.get(store.savedCurrentTab));
+            if (mapped >= 0 && mapped < restored.size()) index = mapped;
+        }
         switchToTab(restored.get(index));
         return true;
     }
@@ -763,7 +1043,8 @@ public class MainActivity extends Activity {
             String titleText = tab.title == null || tab.title.isEmpty()
                     ? (tab.url == null || tab.url.isEmpty() ? "New tab" : tab.url)
                     : tab.title;
-            title.setText((tab.privateMode ? "Incognito · " : "") + titleText);
+            title.setText((tab.pinned ? "Pinned · " : "")
+                    + (tab.privateMode ? "Incognito · " : "") + titleText);
             title.setTextSize(15);
             title.setMaxLines(1);
             title.setEllipsize(TextUtils.TruncateAt.END);
@@ -778,6 +1059,21 @@ public class MainActivity extends Activity {
             row.addView(texts, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+            TextView pin = new TextView(this);
+            pin.setText(tab.pinned ? "Unpin" : "Pin");
+            pin.setContentDescription(tab.pinned ? "Unpin tab" : "Pin tab");
+            pin.setTextSize(13);
+            pin.setGravity(Gravity.CENTER);
+            pin.setPadding(dp(6), 0, dp(6), 0);
+            pin.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+            pin.setOnClickListener(v -> {
+                dialog.dismiss();
+                togglePin(tab);
+                showTabSwitcher();
+            });
+            row.addView(pin);
+
             TextView close = new TextView(this);
             close.setText("✕");
             close.setContentDescription("Close tab");
@@ -786,7 +1082,7 @@ public class MainActivity extends Activity {
             close.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
             close.setOnClickListener(v -> {
                 dialog.dismiss();
-                closeTab(tab);
+                requestCloseTab(tab);
             });
             row.addView(close);
 
@@ -803,33 +1099,123 @@ public class MainActivity extends Activity {
 
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(0, 1, 0, "New tab");
-        menu.getMenu().add(0, 2, 1, "New incognito tab");
+        int order = 0;
+        // Back/forward/reload moved here from the bar (Chrome-like bar).
+        android.view.MenuItem back = menu.getMenu().add(0, 20, order++, "Back");
+        back.setEnabled(currentTab != null && currentTab.canGoBack);
+        android.view.MenuItem forward =
+                menu.getMenu().add(0, 21, order++, "Forward");
+        forward.setEnabled(currentTab != null && currentTab.canGoForward);
+        menu.getMenu().add(0, 22, order++,
+                currentTab != null && currentTab.loading ? "Stop" : "Reload");
+        menu.getMenu().add(0, 1, order++, "New tab");
+        menu.getMenu().add(0, 2, order++, "New incognito tab");
+        android.view.MenuItem reopen =
+                menu.getMenu().add(0, 23, order++, "Reopen closed tab");
+        reopen.setEnabled(!closedTabs.isEmpty());
+        menu.getMenu().add(0, 24, order++, "Duplicate tab");
+        menu.getMenu().add(0, 25, order++,
+                currentTab != null && currentTab.pinned
+                        ? "Unpin tab" : "Pin tab");
+        // Bulbuli's own places, each in its own tab.
+        menu.getMenu().add(0, 30, order++, "B Account");
+        menu.getMenu().add(0, 31, order++, "B Mail");
+        menu.getMenu().add(0, 32, order++, "Bulbuli AI");
+        menu.getMenu().add(0, 33, order++, "App Store");
+        menu.getMenu().add(0, 26, order++, "Share page");
+        menu.getMenu().add(0, 27, order++, "Copy link");
+        menu.getMenu().add(0, 28, order++,
+                "Translate to Bengali (Google Translate)");
         boolean bookmarked = currentTab != null && store.isBookmarked(currentTab.url);
-        menu.getMenu().add(0, 3, 2,
+        menu.getMenu().add(0, 3, order++,
                 bookmarked ? "Remove bookmark" : "Bookmark this page");
-        menu.getMenu().add(0, 4, 3, "Bookmarks");
-        menu.getMenu().add(0, 5, 4, "History");
-        menu.getMenu().add(0, 6, 5, "Downloads");
-        menu.getMenu().add(0, 7, 6, "Find in page");
-        android.view.MenuItem desktop = menu.getMenu().add(0, 8, 7, "Desktop site");
+        menu.getMenu().add(0, 4, order++, "Bookmarks");
+        boolean inReadingList = currentTab != null
+                && store.isInReadingList(currentTab.url);
+        menu.getMenu().add(0, 29, order++, inReadingList
+                ? "Remove from reading list" : "Save to reading list");
+        menu.getMenu().add(0, 34, order++, "Reading list");
+        menu.getMenu().add(0, 5, order++, "History");
+        menu.getMenu().add(0, 6, order++, "Downloads");
+        menu.getMenu().add(0, 7, order++, "Find in page");
+        android.view.MenuItem desktop =
+                menu.getMenu().add(0, 8, order++, "Desktop site");
         desktop.setCheckable(true);
         desktop.setChecked(currentTab != null && currentTab.desktopMode);
-        menu.getMenu().add(0, 9, 8, "Clear browsing data");
-        menu.getMenu().add(0, 10, 9, "Close tab");
+        android.view.MenuItem tracking = menu.getMenu().add(0, 35, order++,
+                "Strict tracking protection");
+        tracking.setCheckable(true);
+        tracking.setChecked(store.trackingStrict);
+        menu.getMenu().add(0, 9, order++, "Clear browsing data");
+        menu.getMenu().add(0, 10, order++, "Close tab");
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
+                case 20:
+                    if (currentTab != null && currentTab.canGoBack) {
+                        currentTab.session.goBack();
+                    }
+                    return true;
+                case 21:
+                    if (currentTab != null && currentTab.canGoForward) {
+                        currentTab.session.goForward();
+                    }
+                    return true;
+                case 22:
+                    if (currentTab != null) {
+                        if (currentTab.loading) {
+                            currentTab.session.stop();
+                        } else {
+                            currentTab.session.reload();
+                        }
+                    }
+                    return true;
                 case 1:
                     openTab(HOME_URL, false, true);
                     return true;
                 case 2:
                     openTab(HOME_URL, true, true);
                     return true;
+                case 23:
+                    reopenClosedTab();
+                    return true;
+                case 24:
+                    duplicateTab(currentTab);
+                    return true;
+                case 25:
+                    togglePin(currentTab);
+                    return true;
+                case 30:
+                    openOwnTab("account", B_ACCOUNT_URL);
+                    return true;
+                case 31:
+                    openOwnTab("mail", B_MAIL_URL);
+                    return true;
+                case 32:
+                    openOwnTab("ai", BULBULI_AI_URL);
+                    return true;
+                case 33:
+                    openOwnTab("store", APP_STORE_URL);
+                    return true;
+                case 26:
+                    sharePage();
+                    return true;
+                case 27:
+                    copyLink();
+                    return true;
+                case 28:
+                    translatePage();
+                    return true;
                 case 3:
                     toggleBookmark();
                     return true;
                 case 4:
                     showBookmarks();
+                    return true;
+                case 29:
+                    toggleReadingList();
+                    return true;
+                case 34:
+                    showReadingList();
                     return true;
                 case 5:
                     showHistory();
@@ -843,17 +1229,135 @@ public class MainActivity extends Activity {
                 case 8:
                     toggleDesktopMode();
                     return true;
+                case 35:
+                    store.setTrackingStrict(!store.trackingStrict);
+                    applyTrackingProtection(store.trackingStrict);
+                    Toast.makeText(this, store.trackingStrict
+                            ? "Strict tracking protection on"
+                            : "Standard tracking protection "
+                                    + "(some sites work better)",
+                            Toast.LENGTH_LONG).show();
+                    return true;
                 case 9:
                     showClearData();
                     return true;
                 case 10:
-                    if (currentTab != null) closeTab(currentTab);
+                    requestCloseTab(currentTab);
                     return true;
                 default:
                     return false;
             }
         });
         menu.show();
+    }
+
+    private void sharePage() {
+        if (currentTab == null || currentTab.url == null
+                || currentTab.url.isEmpty()) {
+            Toast.makeText(this, "No page to share", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        if (currentTab.title != null && !currentTab.title.isEmpty()) {
+            intent.putExtra(Intent.EXTRA_SUBJECT, currentTab.title);
+        }
+        intent.putExtra(Intent.EXTRA_TEXT, currentTab.url);
+        try {
+            startActivity(Intent.createChooser(intent, "Share page"));
+        } catch (Exception e) {
+            Toast.makeText(this, "No app to share with",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void copyLink() {
+        if (currentTab == null || currentTab.url == null
+                || currentTab.url.isEmpty()) {
+            Toast.makeText(this, "No link to copy", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ClipboardManager clipboard =
+                (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(
+                    ClipData.newPlainText("link", currentTab.url));
+            Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /**
+     * Translate the current page to Bengali. Nova has no own translate
+     * engine yet, so this honestly opens Google Translate's page in a
+     * new tab (same privacy mode) instead of pretending to be built in.
+     */
+    private void translatePage() {
+        if (currentTab == null || currentTab.url == null
+                || !(currentTab.url.startsWith("http://")
+                        || currentTab.url.startsWith("https://"))) {
+            Toast.makeText(this, "No web page to translate",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (hostOf(currentTab.url).contains("translate.google")) {
+            Toast.makeText(this, "This page is already translated",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String target;
+        try {
+            target = "https://translate.google.com/translate?sl=auto&tl=bn&u="
+                    + URLEncoder.encode(currentTab.url, "UTF-8");
+        } catch (UnsupportedEncodingException e) {
+            Toast.makeText(this, "Could not translate this page",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this,
+                "Opening Google Translate (external) for Bengali",
+                Toast.LENGTH_SHORT).show();
+        openTab(target, currentTab.privateMode, true);
+    }
+
+    private void toggleReadingList() {
+        if (currentTab == null || currentTab.url == null
+                || currentTab.url.isEmpty()) {
+            Toast.makeText(this, "No page to save", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (store.isInReadingList(currentTab.url)) {
+            store.removeFromReadingList(currentTab.url);
+            Toast.makeText(this, "Removed from reading list",
+                    Toast.LENGTH_SHORT).show();
+        } else if (currentTab.privateMode) {
+            // Incognito pages are never written to disk.
+            Toast.makeText(this,
+                    "Incognito pages are not saved to the reading list",
+                    Toast.LENGTH_LONG).show();
+        } else {
+            store.addToReadingList(currentTab.url, currentTab.title);
+            Toast.makeText(this, "Saved to reading list",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showReadingList() {
+        List<BrowserStore.Entry> entries = new ArrayList<>(store.readingList);
+        List<String[]> rows = new ArrayList<>();
+        List<RowAction> open = new ArrayList<>();
+        List<RowAction> delete = new ArrayList<>();
+        for (BrowserStore.Entry e : entries) {
+            String title = e.title == null || e.title.isEmpty() ? e.url : e.title;
+            rows.add(new String[]{title, e.url});
+            open.add(() -> openInCurrentTab(e.url));
+            delete.add(() -> {
+                store.removeFromReadingList(e.url);
+                showReadingList();
+            });
+        }
+        showEntryList("Reading list", rows, open, delete,
+                "Nothing saved yet. Use the menu to save a page for later.",
+                null, null);
     }
 
     private void toggleBookmark() {
@@ -1524,9 +2028,18 @@ public class MainActivity extends Activity {
         @Override
         public GeckoResult<GeckoSession> onNewSession(
                 GeckoSession session, String uri) {
-            // target=_blank / window.open -> a real new tab, same privacy mode.
+            // target=_blank / window.open -> a real new tab, same privacy
+            // mode. At the tab cap the popup loads in the opener tab
+            // instead of creating tab number 17.
+            if (tabs.size() >= MAX_TABS) {
+                Toast.makeText(MainActivity.this, "Tab limit reached ("
+                        + MAX_TABS + "). Opening here instead.",
+                        Toast.LENGTH_LONG).show();
+                return GeckoResult.fromValue(tab.session);
+            }
             Tab newTab = openTab(uri, tab.privateMode, true);
-            return GeckoResult.fromValue(newTab.session);
+            return GeckoResult.fromValue(
+                    newTab == null ? tab.session : newTab.session);
         }
     }
 
