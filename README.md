@@ -11,9 +11,10 @@
 
 ## Download
 
-GitHub Release `v0.2.0` থেকে `BBrowserEngine-0.2.0.apk` নামান।
-APK-টা GitHub Actions-এ এই source থেকেই বানানো হয়
-(`.github/workflows/build-release.yml` + `build_ci.py`): GeckoView AAR ও
+Bulbuli App Store থেকে নামান:
+https://store.bulbuli.workers.dev/apps/b-browser-engine
+বর্তমান version `0.2.1` (versionCode 3)। APK-টা Store-এর Vercel
+build-এ এই source থেকেই বানানো হয় (`build_ci.py`): GeckoView AAR ও
 dependency tree Mozilla/Google/Maven Central থেকে নামিয়ে
 aapt2 + javac + d8 + zipalign + apksigner দিয়ে build হয়।
 

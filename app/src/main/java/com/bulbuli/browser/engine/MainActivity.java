@@ -143,6 +143,24 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        try {
+            startBrowser(savedInstanceState);
+        } catch (Throwable t) {
+            // Never close silently on launch: show the real error so it
+            // can be reported and fixed (0.2.0 died before the UI with
+            // a missing dependency class and showed nothing).
+            TextView message = new TextView(this);
+            message.setText("B Browser Nova could not start.\n\n"
+                    + t.getClass().getSimpleName() + ": "
+                    + String.valueOf(t.getMessage())
+                    + "\n\nPlease send a screenshot of this screen.");
+            message.setTextSize(16);
+            message.setPadding(dp(24), dp(48), dp(24), dp(24));
+            setContentView(message);
+        }
+    }
+
+    private void startBrowser(Bundle savedInstanceState) {
         store = new BrowserStore(this);
         if (runtime == null) {
             runtime = GeckoRuntime.create(this);

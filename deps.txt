@@ -48,3 +48,5 @@ androidx.customview:customview:1.0.0
 androidx.lifecycle:lifecycle-livedata:2.0.0
 androidx.savedstate:savedstate:1.0.0
 androidx.lifecycle:lifecycle-livedata-core:2.0.0
+org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.9.0
+com.google.guava:failureaccess:1.0.3

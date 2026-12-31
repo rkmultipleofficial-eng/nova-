@@ -22,7 +22,7 @@ BT = os.environ["BUILD_TOOLS"]
 AJAR = os.environ["ANDROID_JAR"]
 JAVA_HOME = os.environ.get("JAVA_HOME", "")
 WORK = os.path.join(ROOT, "build-manual")
-OUT_APK = os.path.join(ROOT, "BBrowserEngine-0.2.0.apk")
+OUT_APK = os.path.join(ROOT, "BBrowserEngine-0.2.1.apk")
 PACKAGE = "com.bulbuli.browser.engine"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 TOOLS = "{http://schemas.android.com/tools}"
@@ -175,7 +175,8 @@ def main():
         for el in lib_root:
             if el.tag == "application":
                 for attr, value in el.attrib.items():
-                    if attr == ANDROID + "zygotePreloadName":
+                    if attr in (ANDROID + "zygotePreloadName",
+                                ANDROID + "appComponentFactory"):
                         app_el.set(attr, value)
                 for child in el:
                     name = child.get(ANDROID + "name") or ""
@@ -221,7 +222,7 @@ def main():
          "--extra-packages", extra,
          "--auto-add-overlay",
          "--min-sdk-version", "26", "--target-sdk-version", "35",
-         "--version-code", "2", "--version-name", "0.2.0"] + compiled)
+         "--version-code", "3", "--version-name", "0.2.1"] + compiled)
 
     # ---- compile -----------------------------------------------------------
     sources = []
@@ -249,21 +250,28 @@ def main():
     # ---- assemble ----------------------------------------------------------
     assembled = os.path.join(WORK, "assembled.apk")
     shutil.copy(unsigned, assembled)
-    with zipfile.ZipFile(assembled, "a", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(assembled, "a") as z:
         dex_dir = os.path.join(WORK, "dex")
         for name in sorted(os.listdir(dex_dir)):
             if name.endswith(".dex"):
-                z.write(os.path.join(dex_dir, name), name)
+                z.write(os.path.join(dex_dir, name), name,
+                        compress_type=zipfile.ZIP_DEFLATED)
         assets_dir = os.path.join(WORK, "assets")
         for dirpath, _dirs, files in os.walk(assets_dir):
             for name in files:
                 full = os.path.join(dirpath, name)
-                z.write(full, "assets/" + os.path.relpath(full, assets_dir))
+                # Gecko expects omni.ja STORED, not deflated
+                # (Mozilla bug 1428128; Fenix/geckoview_example set
+                # noCompress 'ja'). Deflated omni.ja can fail startup.
+                z.write(full, "assets/" + os.path.relpath(full, assets_dir),
+                        compress_type=zipfile.ZIP_STORED)
         lib_dir = os.path.join(WORK, "lib/arm64-v8a")
         for name in sorted(os.listdir(lib_dir)):
-            z.write(os.path.join(lib_dir, name), "lib/arm64-v8a/" + name)
+            z.write(os.path.join(lib_dir, name), "lib/arm64-v8a/" + name,
+                    compress_type=zipfile.ZIP_DEFLATED)
         for name, providers in service_files.items():
-            z.writestr(name, "\n".join(sorted(providers)) + "\n")
+            z.writestr(name, "\n".join(sorted(providers)) + "\n",
+                       compress_type=zipfile.ZIP_DEFLATED)
 
     aligned = os.path.join(WORK, "aligned.apk")
     run([os.path.join(BT, "zipalign"), "-f", "4", assembled, aligned])
